@@ -1,8 +1,10 @@
 #define SBRK_ERROR ((char *)-1)
 
+#include "kernel/procinfo.h"
+
 struct stat;
 
-// system calls
+// System call declarations
 int fork(void);
 int exit(int) __attribute__((noreturn));
 int wait(int*);
@@ -24,8 +26,9 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+int getprocinfo(int, struct procinfo *);
 
-// ulib.c
+// Standard library functions
 int stat(const char*, struct stat*);
 char* strcpy(char*, const char*);
 void *memmove(void*, const void*, int);
@@ -40,10 +43,10 @@ void *memcpy(void *, const void *, uint);
 char* sbrk(int);
 char* sbrklazy(int);
 
-// printf.c
+// Formatted output functions
 void fprintf(int, const char*, ...) __attribute__ ((format (printf, 2, 3)));
 void printf(const char*, ...) __attribute__ ((format (printf, 1, 2)));
 
-// umalloc.c
+// Memory allocation functions
 void* malloc(uint);
 void free(void*);

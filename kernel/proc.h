@@ -1,9 +1,12 @@
-// Saved registers for kernel context switches.
-struct context {
-  uint64 ra;
-  uint64 sp;
+#include "mlfq.h"
+#include "procstate.h"
 
-  // callee-saved
+// Saved register context for kernel context switches.
+struct context {
+  uint64 return_address;
+  uint64 stack_pointer;
+
+  // Callee-saved registers (preserved across function calls)
   uint64 s0;
   uint64 s1;
   uint64 s2;
@@ -18,90 +21,92 @@ struct context {
   uint64 s11;
 };
 
-// Per-CPU state.
+// Per-CPU state structure.
 struct cpu {
-  struct proc *proc;          // The process running on this cpu, or null.
-  struct context context;     // swtch() here to enter scheduler().
-  int noff;                   // Depth of push_off() nesting.
-  int intena;                 // Were interrupts enabled before push_off()?
+  struct proc *current_process;     // Process currently executing on this CPU, or null.
+  struct context switch_context;    // Context to switch to scheduler.
+  int disable_interrupts_depth;     // Nesting depth of push_off() calls.
+  int interrupts_enabled_flag;      // Were interrupts enabled before push_off()?
 };
 
 extern struct cpu cpus[NCPU];
 
-// per-process data for the trap handling code in trampoline.S.
-// sits in a page by itself just under the trampoline page in the
-// user page table. not specially mapped in the kernel page table.
-// uservec in trampoline.S saves user registers in the trapframe,
-// then initializes registers from the trapframe's
-// kernel_sp, kernel_hartid, kernel_satp, and jumps to kernel_trap.
-// usertrapret() and userret in trampoline.S set up
-// the trapframe's kernel_*, restore user registers from the
-// trapframe, switch to the user page table, and enter user space.
-// the trapframe includes callee-saved user registers like s0-s11 because the
-// return-to-user path via usertrapret() doesn't return through
-// the entire kernel call stack.
+// Trap frame for user-to-kernel transitions.
+// Located in its own page just below the trampoline page in user page tables.
+// Not directly mapped in kernel page tables.
+// uservec in trampoline.S saves user registers here, then sets up kernel
+// registers from kernel_stack_pointer, kernel_hart_id, kernel_page_table,
+// and jumps to kernel_trap_handler.
+// usertrapret() and userret in trampoline.S restore user registers from
+// this frame, switch to user page table, and return to user space.
 struct trapframe {
-  /*   0 */ uint64 kernel_satp;   // kernel page table
-  /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
-  /*  16 */ uint64 kernel_trap;   // usertrap()
-  /*  24 */ uint64 epc;           // saved user program counter
-  /*  32 */ uint64 kernel_hartid; // saved kernel tp
-  /*  40 */ uint64 ra;
-  /*  48 */ uint64 sp;
-  /*  56 */ uint64 gp;
-  /*  64 */ uint64 tp;
-  /*  72 */ uint64 t0;
-  /*  80 */ uint64 t1;
-  /*  88 */ uint64 t2;
-  /*  96 */ uint64 s0;
-  /* 104 */ uint64 s1;
-  /* 112 */ uint64 a0;
-  /* 120 */ uint64 a1;
-  /* 128 */ uint64 a2;
-  /* 136 */ uint64 a3;
-  /* 144 */ uint64 a4;
-  /* 152 */ uint64 a5;
-  /* 160 */ uint64 a6;
-  /* 168 */ uint64 a7;
-  /* 176 */ uint64 s2;
-  /* 184 */ uint64 s3;
-  /* 192 */ uint64 s4;
-  /* 200 */ uint64 s5;
-  /* 208 */ uint64 s6;
-  /* 216 */ uint64 s7;
-  /* 224 */ uint64 s8;
-  /* 232 */ uint64 s9;
-  /* 240 */ uint64 s10;
-  /* 248 */ uint64 s11;
-  /* 256 */ uint64 t3;
-  /* 264 */ uint64 t4;
-  /* 272 */ uint64 t5;
-  /* 280 */ uint64 t6;
+  /*   0 */ uint64 kernel_page_table;   // Kernel page table
+  /*   8 */ uint64 kernel_stack_pointer; // Top of process's kernel stack
+  /*  16 */ uint64 kernel_trap_handler;  // usertrap() function
+  /*  24 */ uint64 program_counter;      // Saved user program counter
+  /*  32 */ uint64 kernel_hart_id;       // Saved kernel thread pointer
+  /*  40 */ uint64 return_address;
+  /*  48 */ uint64 stack_pointer;
+  /*  56 */ uint64 global_pointer;
+  /*  64 */ uint64 thread_pointer;
+  /*  72 */ uint64 temporary0;
+  /*  80 */ uint64 temporary1;
+  /*  88 */ uint64 temporary2;
+  /*  96 */ uint64 saved0;
+  /* 104 */ uint64 saved1;
+  /* 112 */ uint64 argument0;
+  /* 120 */ uint64 argument1;
+  /* 128 */ uint64 argument2;
+  /* 136 */ uint64 argument3;
+  /* 144 */ uint64 argument4;
+  /* 152 */ uint64 argument5;
+  /* 160 */ uint64 argument6;
+  /* 168 */ uint64 argument7;
+  /* 176 */ uint64 saved2;
+  /* 184 */ uint64 saved3;
+  /* 192 */ uint64 saved4;
+  /* 200 */ uint64 saved5;
+  /* 208 */ uint64 saved6;
+  /* 216 */ uint64 saved7;
+  /* 224 */ uint64 saved8;
+  /* 232 */ uint64 saved9;
+  /* 240 */ uint64 saved10;
+  /* 248 */ uint64 saved11;
+  /* 256 */ uint64 temporary3;
+  /* 264 */ uint64 temporary4;
+  /* 272 */ uint64 temporary5;
+  /* 280 */ uint64 temporary6;
 };
 
-enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
-
-// Per-process state
+// Per-process state structure
 struct proc {
-  struct spinlock lock;
+  struct spinlock process_lock;
 
-  // p->lock must be held when using these:
-  enum procstate state;        // Process state
-  void *chan;                  // If non-zero, sleeping on chan
-  int killed;                  // If non-zero, have been killed
-  int xstate;                  // Exit status to be returned to parent's wait
-  int pid;                     // Process ID
+  // These fields require p->process_lock to be held:
+  enum procstate process_state;     // Current state of the process
+  void *wait_channel;               // If non-zero, process is sleeping on this channel
+  int terminated_flag;              // Non-zero if process has been killed
+  int exit_status;                  // Status to return to parent's wait() call
+  int process_id;                   // Process identifier
 
-  // wait_lock must be held when using this:
-  struct proc *parent;         // Parent process
+  // wait_lock must be held when accessing this:
+  struct proc *parent_process;      // Parent process
 
-  // these are private to the process, so p->lock need not be held.
-  uint64 kstack;               // Virtual address of kernel stack
-  uint64 sz;                   // Size of process memory (bytes)
-  pagetable_t pagetable;       // User page table
-  struct trapframe *trapframe; // data page for trampoline.S
-  struct context context;      // swtch() here to run process
-  struct file *ofile[NOFILE];  // Open files
-  struct inode *cwd;           // Current directory
-  char name[16];               // Process name (debugging)
+  // Private process data (no lock required for these):
+  uint64 kernel_stack_address;      // Virtual address of kernel stack
+  uint64 memory_size;               // Size of process memory in bytes
+  pagetable_t page_table;           // User page table
+  struct trapframe *trap_frame;     // Data page for trampoline.S
+  struct context execution_context; // Context to switch to for execution
+  struct file *open_files[NOFILE];  // Array of open file descriptors
+  struct inode *current_directory;  // Current working directory
+  char process_name[16];            // Process name for debugging
+
+  // MLFQ scheduler metadata (Week 1 scaffolding)
+  int base_priority_level;
+  int current_queue_level;
+  int remaining_time_slice;
+  uint64 total_cpu_time;
+  uint64 queue_cpu_time[MLFQ_LEVELS];
+  struct proc *next_in_queue;
 };

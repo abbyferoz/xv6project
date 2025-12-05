@@ -5,77 +5,82 @@
 #include "memlayout.h"
 #include "spinlock.h"
 #include "proc.h"
+#include "procinfo.h"
 #include "vm.h"
 
+// Exit system call handler
 uint64
 sys_exit(void)
 {
-  int n;
-  argint(0, &n);
-  kexit(n);
-  return 0;  // not reached
+  int exit_status;
+  argint(0, &exit_status);
+  kexit(exit_status);
+  return 0;  // Not reached
 }
 
+// Get PID system call handler
 uint64
 sys_getpid(void)
 {
-  return myproc()->pid;
+  return myproc()->process_id;
 }
 
+// Fork system call handler
 uint64
 sys_fork(void)
 {
   return kfork();
 }
 
+// Wait system call handler
 uint64
 sys_wait(void)
 {
-  uint64 p;
-  argaddr(0, &p);
-  return kwait(p);
+  uint64 status_address;
+  argaddr(0, &status_address);
+  return kwait(status_address);
 }
 
+// Sbrk system call handler
 uint64
 sys_sbrk(void)
 {
-  uint64 addr;
-  int t;
-  int n;
+  uint64 current_address;
+  int allocation_type;
+  int size;
 
-  argint(0, &n);
-  argint(1, &t);
-  addr = myproc()->sz;
+  argint(0, &size);
+  argint(1, &allocation_type);
+  current_address = myproc()->memory_size;
 
-  if(t == SBRK_EAGER || n < 0) {
-    if(growproc(n) < 0) {
+  if(allocation_type == SBRK_EAGER || size < 0) {
+    if(growproc(size) < 0) {
       return -1;
     }
   } else {
-    // Lazily allocate memory for this process: increase its memory
-    // size but don't allocate memory. If the processes uses the
-    // memory, vmfault() will allocate it.
-    if(addr + n < addr)
+    // Lazy allocation: increase virtual size without allocating physical memory
+    if(current_address + size < current_address)
       return -1;
-    if(addr + n > TRAPFRAME)
+    if(current_address + size > TRAPFRAME)
       return -1;
-    myproc()->sz += n;
+    myproc()->memory_size += size;
   }
-  return addr;
+  return current_address;
 }
 
+// Pause system call handler
 uint64
 sys_pause(void)
 {
-  int n;
-  uint ticks0;
+  int pause_ticks;
+  uint start_ticks;
 
-  argint(0, &n);
-  if(n < 0)
-    n = 0;
+  argint(0, &pause_ticks);
+  if(pause_ticks < 0)
+    pause_ticks = 0;
   acquire(&tickslock);
-  ticks0 = ticks;
-  while(ticks - ticks0 < n){
+  start_ticks = ticks;
+  while(ticks - start_ticks < pause_ticks){
     if(killed(myproc())){
       release(&tickslock);
       return -1;
@@ -86,24 +91,42 @@ sys_pause(void)
   return 0;
 }
 
+// Kill system call handler
 uint64
 sys_kill(void)
 {
-  int pid;
+  int target_pid;
 
-  argint(0, &pid);
-  return kkill(pid);
+  argint(0, &target_pid);
+  return kkill(target_pid);
 }
 
-// return how many clock tick interrupts have occurred
-// since start.
+// Uptime system call handler
 uint64
 sys_uptime(void)
 {
-  uint xticks;
+  uint current_ticks;
 
   acquire(&tickslock);
-  xticks = ticks;
+  current_ticks = ticks;
   release(&tickslock);
-  return xticks;
+  return current_ticks;
+}
+
+// Get process information system call handler
+uint64
+sys_getprocinfo(void)
+{
+  int target_pid;
+  uint64 user_buffer_address;
+  struct procinfo process_info;
+
+  argint(0, &target_pid);
+  argaddr(1, &user_buffer_address);
+  if(getprocinfo(target_pid, &process_info) < 0)
+    return -1;
+  if(copyout(myproc()->page_table, user_buffer_address, 
+            (char*)&process_info, sizeof(process_info)) < 0)
+    return -1;
+  return 0;
 }
